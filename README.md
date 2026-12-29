@@ -223,6 +223,10 @@ cryptographically signed independently of the password itself.
 
 ## Known limitations
 
+- **Not every logged open is a person.** ReadTrace leaves out anything in the
+  first 5 seconds after sending and the check Google makes when an email is
+  delivered. It can't recognize everything: opening your own copy in Sent can
+  count as an open, and so can some company mail scanners.
 - **Gmail's image proxy caches the tracking pixel.** Gmail routes external
   images (including the tracking pixel) through Google's own proxy, which
   caches by URL. This means a second/third open of the same email is not

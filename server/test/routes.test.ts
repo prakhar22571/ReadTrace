@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, it } from "vitest";
+import { trackedEmailStatsQuery } from "../src/db/sql";
 import app from "../src/index";
 
 // Runs the real routes and SQL against in-memory SQLite. Needs Node 22.13+ for
@@ -99,6 +100,31 @@ describe("click redirects", () => {
     await register();
     assert.equal((await click("https://evil.example/", crypto.randomUUID())).status, 404);
     assert.equal((await click("javascript:alert(1)")).status, 400);
+  });
+});
+
+describe("open counts", () => {
+  it("leave out the sender's own load and Google's delivery check", async () => {
+    await register();
+    db.exec("UPDATE emails SET sent_at = '2026-01-01T10:00:00Z'");
+    const open = (at: string, userAgent: string | null) =>
+      db.prepare("INSERT INTO opens (email_id, opened_at, user_agent) VALUES (1, ?, ?)").run(at, userAgent);
+    const counts = async () => {
+      const res = await request("/api/emails", { headers: { "X-Api-Key": API_KEY } });
+      const { emails } = (await res.json()) as { emails: { openCount: number; lastOpenedAt: string | null }[] };
+      const stats = db.prepare(trackedEmailStatsQuery()).get() as { openedEmails: number };
+      return [emails[0].openCount, emails[0].lastOpenedAt, stats.openedEmails];
+    };
+
+    // Both timestamp formats, since databases created earlier still write the old one.
+    open("2026-01-01T10:00:00Z", "Mozilla/5.0 Chrome/159.0.0.0 Safari/537.36");
+    open("2026-01-01 10:00:01", "Mozilla/5.0 Chrome/159.0.0.0 Safari/537.36");
+    open("2026-01-01T10:00:15Z", "Mozilla/5.0 Chrome/42.0.2311.135 Safari/537.36 Edge/12.246 Mozilla/5.0");
+    assert.deepEqual(await counts(), [0, null, 0]);
+
+    open("2026-01-01 10:00:40", "Mozilla/5.0 Firefox/11.0 (via ggpht.com GoogleImageProxy)");
+    open("2026-01-01T10:05:00Z", null);
+    assert.deepEqual(await counts(), [2, "2026-01-01T10:05:00Z", 1]);
   });
 });
 

@@ -17,6 +17,23 @@ export function isoUtc(columnExpr: string): string {
 }
 
 /**
+ * Which rows of `opens o`, joined to their `emails e`, count as someone opening
+ * the email. The rest are automatic:
+ *
+ * - Anything in the first few seconds. That's the sender's own Gmail loading
+ *   the pixel from the compose window (extensions before block-own-pixel.json
+ *   did this on every send) or from the message it has just sent.
+ * - Google fetching the images on delivery. Those requests come from Google's
+ *   network claiming to be Edge 12, a 2015 browser.
+ *
+ * Applied when counting rather than when recording, so it also corrects emails
+ * logged earlier, and the raw log stays available if the rule needs to change.
+ */
+const IS_REAL_OPEN = `
+  unixepoch(o.opened_at) - unixepoch(e.sent_at) > 5
+  AND COALESCE(o.user_agent, '') NOT LIKE '%Edge/12.246 Mozilla/5.0'`;
+
+/**
  * Whole-database totals for the dashboard's headline stats, independent of the
  * page size used for the table below them.
  */
@@ -24,7 +41,9 @@ export function trackedEmailStatsQuery(): string {
   return `
     SELECT
       (SELECT COUNT(*) FROM emails) AS totalEmails,
-      (SELECT COUNT(DISTINCT email_id) FROM opens) AS openedEmails,
+      (SELECT COUNT(DISTINCT o.email_id)
+         FROM opens o JOIN emails e ON e.id = o.email_id
+        WHERE ${IS_REAL_OPEN}) AS openedEmails,
       (SELECT COUNT(*) FROM clicks) AS totalClicks
   `;
 }
@@ -51,10 +70,10 @@ export function trackedEmailsQuery(limit: number): string {
       LIMIT ${safeLimit}
     ),
     open_stats AS (
-      SELECT email_id, COUNT(*) AS cnt, MAX(opened_at) AS last_at
-      FROM opens
-      WHERE email_id IN (SELECT id FROM recent)
-      GROUP BY email_id
+      SELECT o.email_id, COUNT(*) AS cnt, MAX(o.opened_at) AS last_at
+      FROM opens o JOIN recent e ON e.id = o.email_id
+      WHERE ${IS_REAL_OPEN}
+      GROUP BY o.email_id
     ),
     click_stats AS (
       SELECT email_id, COUNT(*) AS cnt

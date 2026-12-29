@@ -24,7 +24,10 @@
       "run_at": "document_idle"
     }
   ],
-  "permissions": ["storage", "alarms", "notifications"],
+  "permissions": ["storage", "alarms", "notifications", "declarativeNetRequestWithHostAccess"],
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "block-own-pixel", "enabled": true, "path": "src/block-own-pixel.json" }]
+  },
   "host_permissions": [
     "https://mail.google.com/*",
     "https://*.workers.dev/*",

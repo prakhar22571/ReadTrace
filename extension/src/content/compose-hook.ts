@@ -268,6 +268,10 @@ function wrapBareUrls(root: HTMLElement, trackingId: string, baseUrl: string): s
   return originals;
 }
 
+// Adding the image to the page makes this browser fetch it at once, which used
+// to log every email as opened the moment it was sent. block-own-pixel.json
+// stops Gmail tabs from loading it. Recipients aren't affected, even in this
+// browser, because Gmail shows them images through Google's proxy.
 function appendPixel(body: HTMLElement, trackingId: string, baseUrl: string): void {
   const img = document.createElement("img");
   img.src = `${baseUrl}/p/${trackingId}.png`;
