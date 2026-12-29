@@ -1,60 +1,75 @@
 import { getApiKey, getServerBaseUrl } from "./config";
-import type { TrackedEmail } from "./messages";
+import type { RegisterEmailPayload, TrackedEmail } from "./messages";
+
+const REQUEST_TIMEOUT_MS = 15000;
 
 async function authedFetch(path: string, init?: RequestInit): Promise<Response> {
   const [baseUrl, apiKey] = await Promise.all([getServerBaseUrl(), getApiKey()]);
-  return fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.headers ?? {}),
-      "X-Api-Key": apiKey,
-    },
-  });
+
+  // Without a timeout a stalled connection holds the service worker open until
+  // Chrome kills it, which loses whatever it was in the middle of.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(`${baseUrl}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        ...(init?.headers ?? {}),
+        "X-Api-Key": apiKey,
+      },
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-const REGISTER_RETRY_DELAYS_MS = [500, 1500];
+export type RegisterOutcome =
+  /** Registered (or already known to the server). */
+  | { status: "ok" }
+  /**
+   * Worth another attempt later. `needsUser` means it won't work until the
+   * settings are fixed (wrong key or URL), so the user should hear about it now.
+   */
+  | { status: "retry"; error: string; retryAfterMs?: number; needsUser?: boolean }
+  /** The server rejected the payload itself, so it won't succeed on a retry. */
+  | { status: "permanent"; error: string };
 
 /**
- * The pixel/links are already baked into the email by the time this fires,
- * so a transient failure here (cold-start hiccup, dropped connection) would
- * otherwise strand the email untracked with no way to retry later. Only
- * retries on network failures / 5xx - a 4xx (e.g. bad API key) won't be
- * fixed by trying again.
+ * Sends one registration attempt and classifies the result. Retrying is the
+ * caller's job (see background/outbox.ts) because the pixel and links are
+ * already baked into the email by the time this runs - the attempt has to
+ * survive the service worker being torn down, which an in-memory retry loop
+ * here could not.
  */
-export async function registerEmail(payload: {
-  trackingId: string;
-  subject: string;
-  sender: string;
-  recipients: string;
-  isReply: boolean;
-}): Promise<void> {
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt <= REGISTER_RETRY_DELAYS_MS.length; attempt++) {
-    if (attempt > 0) await sleep(REGISTER_RETRY_DELAYS_MS[attempt - 1]);
-
-    let res: Response;
-    try {
-      res = await authedFetch("/api/emails", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      lastError = err; // network failure - worth retrying
-      continue;
-    }
-
-    if (res.ok) return;
-    if (res.status < 500) throw new Error(`registerEmail failed: ${res.status}`); // not retryable, bail now
-    lastError = new Error(`registerEmail failed: ${res.status}`); // 5xx - worth retrying
+export async function registerEmail(payload: RegisterEmailPayload): Promise<RegisterOutcome> {
+  let res: Response;
+  try {
+    res = await authedFetch("/api/emails", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    return { status: "retry", error: String(err) };
   }
 
-  throw lastError;
+  if (res.ok) return { status: "ok" };
+
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers.get("Retry-After"));
+    return {
+      status: "retry",
+      error: "rate limited",
+      retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined,
+    };
+  }
+
+  if (res.status >= 500) return { status: "retry", error: `HTTP ${res.status}` };
+
+  if (res.status === 400) return { status: "permanent", error: `HTTP ${res.status}` };
+
+  return { status: "retry", error: `HTTP ${res.status}`, needsUser: true };
 }
 
 export async function fetchTrackedEmails(): Promise<TrackedEmail[]> {

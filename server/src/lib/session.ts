@@ -34,21 +34,31 @@ export async function createSessionToken(secret: string): Promise<string> {
   return `${payloadB64}.${base64UrlEncode(sig)}`;
 }
 
+/**
+ * A cookie is attacker-controlled input, so every step here has to be able to
+ * fail without throwing: atob() rejects malformed base64, and JSON.parse()
+ * rejects a malformed payload. Only the JSON parse used to be guarded, so a
+ * corrupted signature segment threw out of this function and surfaced as a
+ * 500 instead of an invalid session.
+ */
 export async function verifySessionToken(token: string | undefined, secret: string): Promise<boolean> {
   if (!token) return false;
-  const [payloadB64, sigB64] = token.split(".");
+
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payloadB64, sigB64] = parts;
   if (!payloadB64 || !sigB64) return false;
 
-  const key = await hmacKey(secret);
-  const valid = await crypto.subtle.verify(
-    "HMAC",
-    key,
-    base64UrlDecode(sigB64),
-    new TextEncoder().encode(payloadB64),
-  );
-  if (!valid) return false;
-
   try {
+    const key = await hmacKey(secret);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlDecode(sigB64),
+      new TextEncoder().encode(payloadB64),
+    );
+    if (!valid) return false;
+
     const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(payloadB64))) as { exp?: number };
     return typeof payload.exp === "number" && payload.exp > Math.floor(Date.now() / 1000);
   } catch {

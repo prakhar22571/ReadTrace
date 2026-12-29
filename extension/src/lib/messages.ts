@@ -10,9 +10,19 @@ export type TrackedEmail = {
   clickCount: number;
 };
 
+export type RegisterEmailPayload = {
+  trackingId: string;
+  subject: string;
+  sender: string;
+  recipients: string;
+  isReply: boolean;
+  /** Original destinations of every link rewritten in the body, in send order. */
+  links: string[];
+};
+
 export type RegisterEmailMessage = {
   type: "REGISTER_EMAIL";
-  payload: { trackingId: string; subject: string; sender: string; recipients: string; isReply: boolean };
+  payload: RegisterEmailPayload;
 };
 
 export type GetEmailsMessage = { type: "GET_EMAILS" };
@@ -24,5 +34,6 @@ export type GetEmailsResponse =
   | { ok: false; error: string };
 
 export type RegisterEmailResponse =
-  | { ok: true }
+  /** Queued durably. `delivered` says whether it also reached the server on this attempt. */
+  | { ok: true; delivered: boolean }
   | { ok: false; error: string };

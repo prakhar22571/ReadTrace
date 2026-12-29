@@ -21,6 +21,13 @@ chrome.runtime.sendMessage({ type: "GET_EMAILS" }, (response: GetEmailsResponse 
   render(response.emails);
 });
 
+// sentAt arrives as ISO-8601 UTC with an explicit Z, so Date parses it as UTC
+// and renders in the viewer's own timezone.
+function formatSent(value: string): string {
+  const date = new Date(value);
+  return isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
 function render(emails: TrackedEmail[]): void {
   if (emails.length === 0) {
     statusEl.textContent = "No tracked emails yet. Send an email from Gmail with tracking on.";
@@ -41,7 +48,7 @@ function render(emails: TrackedEmail[]): void {
     meta.className = "email-meta";
     const from = email.sender ? `${email.sender} → ` : "";
     const replyTag = email.isReply ? " (reply)" : "";
-    meta.textContent = `${from}${email.recipients}${replyTag} · ${new Date(email.sentAt).toLocaleString()}`;
+    meta.textContent = `${from}${email.recipients}${replyTag} · ${formatSent(email.sentAt)}`;
 
     const status = document.createElement("div");
     const opened = email.openCount > 0;

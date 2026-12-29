@@ -7,7 +7,8 @@
 // absorbed them) - this is what removes the "did I remember to run the new
 // migration on prod" step from every schema change.
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -49,25 +50,74 @@ function assertSafeName(name) {
   }
 }
 
-const preExisting = d1Command(
-  "SELECT name FROM sqlite_master WHERE type='table' AND name='emails'",
-);
-const isFreshDatabase = preExisting.length === 0;
+/**
+ * Runs a migration and records it in the same execution.
+ *
+ * These used to be two separate `wrangler d1 execute` calls, so a failure
+ * between them left the migration applied but unrecorded - and the next run
+ * would apply it a second time, which for the ALTER-based migrations means a
+ * hard failure (or worse, a partially reapplied schema). D1 applies all the
+ * statements in one file as a single batch, so appending the bookkeeping
+ * INSERT to the migration's own SQL makes "applied" and "recorded" atomic.
+ *
+ * The filename is checked against MIGRATION_NAME_PATTERN before it reaches
+ * this string literal.
+ */
+function applyMigrationAtomically(file) {
+  const sql = readFileSync(path.join(migrationsDir, file), "utf8");
+  const combined = `${sql}\nINSERT INTO _migrations (name) VALUES ('${file}');\n`;
+
+  const dir = mkdtempSync(path.join(tmpdir(), "readtrace-migrate-"));
+  const tmpFile = path.join(dir, file);
+  try {
+    writeFileSync(tmpFile, combined, "utf8");
+    d1File(tmpFile);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whether a migration's effect is already present in the emails table.
+ *
+ * Matters for a database that predates the _migrations table, including one
+ * where an earlier run stopped partway. Previously that case was treated as
+ * "nothing applied", so every migration re-ran against a database that already
+ * had the changes - and the two ALTER-based ones fail outright on a
+ * duplicate/missing column.
+ *
+ * A migration only needs an entry here if re-running it would fail. Anything
+ * written with IF NOT EXISTS / IF EXISTS, INSERT OR IGNORE or a guarded UPDATE
+ * (0004 onwards) is safe to reapply and is deliberately absent.
+ */
+const ALREADY_SATISFIED = {
+  "0002_add_sender_and_reply.sql": (columns) => columns.includes("sender"),
+  "0003_remove_users_table.sql": (columns) => !columns.includes("user_id"),
+};
+
+// Read before schema.sql runs, since that creates the emails table if missing.
+const tables = d1Command("SELECT name FROM sqlite_master WHERE type='table'").map((r) => r.name);
+const emailsColumns = tables.includes("emails")
+  ? d1Command("PRAGMA table_info(emails)").map((r) => r.name)
+  : [];
+
+const isFreshDatabase = !tables.includes("emails");
 
 console.log(`Applying schema.sql (${target})...`);
 d1File(schemaPath);
 
 d1Command(
-  "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))",
+  "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))",
 );
 
 const migrationFiles = readdirSync(migrationsDir)
   .filter((f) => f.endsWith(".sql"))
   .sort();
 
+for (const file of migrationFiles) assertSafeName(file);
+
 if (isFreshDatabase) {
   for (const file of migrationFiles) {
-    assertSafeName(file);
     d1Command(`INSERT OR IGNORE INTO _migrations (name) VALUES ('${file}')`);
     console.log(`Marked ${file} as already satisfied by a fresh schema.`);
   }
@@ -76,10 +126,15 @@ if (isFreshDatabase) {
 
   for (const file of migrationFiles) {
     if (applied.has(file)) continue;
-    assertSafeName(file);
+
+    if (ALREADY_SATISFIED[file]?.(emailsColumns)) {
+      d1Command(`INSERT OR IGNORE INTO _migrations (name) VALUES ('${file}')`);
+      console.log(`Marked ${file} as already present in this pre-existing database.`);
+      continue;
+    }
+
     console.log(`Applying migration ${file}...`);
-    d1File(path.join(migrationsDir, file));
-    d1Command(`INSERT INTO _migrations (name) VALUES ('${file}')`);
+    applyMigrationAtomically(file);
   }
 }
 

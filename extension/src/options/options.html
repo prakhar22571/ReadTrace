@@ -61,14 +61,24 @@
         color: #1a73e8;
         margin-left: 12px;
       }
+      .status-ok {
+        color: #188038;
+      }
+      .status-error {
+        color: #c5221f;
+      }
     </style>
   </head>
   <body>
     <h2>ReadTrace Settings</h2>
 
     <label for="server-url">Backend server URL</label>
-    <input type="text" id="server-url" placeholder="https://readtrace-server.<you>.workers.dev" />
+    <div class="input-row">
+      <input type="text" id="server-url" placeholder="https://readtrace-server.<you>.workers.dev" />
+      <button type="button" id="test-connection">Test</button>
+    </div>
     <div class="hint">The Cloudflare Worker URL from `wrangler deploy` (or your local dev URL while testing).</div>
+    <div class="hint" id="connection-status" role="status" aria-live="polite"></div>
 
     <label for="api-key">API key</label>
     <div class="input-row">

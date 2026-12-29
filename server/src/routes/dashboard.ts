@@ -2,6 +2,9 @@ import { Hono, type Context } from "hono";
 import type { Env, Variables } from "../types";
 import { constantTimeEqual, createSessionToken, getCookie, verifySessionToken } from "../lib/session";
 import { dashboardPage, loginPage } from "../dashboard/templates";
+import { trackedEmailStatsQuery, trackedEmailsQuery } from "../db/sql";
+import { coarsenIp } from "../lib/auth";
+import { clearLoginAttempts, takeLoginAttempt } from "../lib/rate-limit";
 
 export const dashboardRoute = new Hono<{ Bindings: Env; Variables: Variables }>();
 
@@ -25,6 +28,17 @@ dashboardRoute.get("/login", async (c) => {
 });
 
 dashboardRoute.post("/login", async (c) => {
+  const ip = coarsenIp(c.req.header("CF-Connecting-IP") ?? null);
+
+  const limit = await takeLoginAttempt(c.env.DB, ip);
+  if (!limit.allowed) {
+    c.header("Retry-After", String(limit.retryAfterSeconds));
+    return c.html(
+      loginPage(`Too many failed attempts. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minute(s).`),
+      429,
+    );
+  }
+
   const body = await c.req.parseBody();
   const password = typeof body.password === "string" ? body.password : "";
 
@@ -33,6 +47,7 @@ dashboardRoute.post("/login", async (c) => {
     return c.html(loginPage("Incorrect password."), 401);
   }
 
+  await clearLoginAttempts(c.env.DB, ip);
   const token = await createSessionToken(c.env.SESSION_SECRET);
   c.header("Set-Cookie", sessionCookieHeader(token));
   return c.redirect("/dashboard");
@@ -48,24 +63,23 @@ dashboardRoute.get("/", async (c) => {
   return c.html(dashboardPage());
 });
 
+const DASHBOARD_EMAIL_LIMIT = 500;
+
 dashboardRoute.get("/api/emails", async (c) => {
   if (!(await hasValidSession(c))) return c.json({ error: "unauthorized" }, 401);
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT
-       e.tracking_id AS trackingId,
-       e.subject AS subject,
-       e.sender AS sender,
-       e.recipients AS recipients,
-       e.is_reply AS isReply,
-       e.sent_at AS sentAt,
-       (SELECT COUNT(*) FROM opens o WHERE o.email_id = e.id) AS openCount,
-       (SELECT MAX(o.opened_at) FROM opens o WHERE o.email_id = e.id) AS lastOpenedAt,
-       (SELECT COUNT(*) FROM clicks cl WHERE cl.email_id = e.id) AS clickCount
-     FROM emails e
-     ORDER BY e.sent_at DESC
-     LIMIT 500`,
-  ).all();
+  // Totals come from their own aggregate rather than from the returned page.
+  // The dashboard used to derive "Tracked emails", "Open rate" and click
+  // totals from this list, so every headline number silently described only
+  // the most recent 500 emails once the database grew past that.
+  const [emails, stats] = await c.env.DB.batch<Record<string, unknown>>([
+    c.env.DB.prepare(trackedEmailsQuery(DASHBOARD_EMAIL_LIMIT)),
+    c.env.DB.prepare(trackedEmailStatsQuery()),
+  ]);
 
-  return c.json({ emails: results });
+  return c.json({
+    emails: emails.results,
+    stats: stats.results[0],
+    listLimit: DASHBOARD_EMAIL_LIMIT,
+  });
 });

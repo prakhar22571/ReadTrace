@@ -1,3 +1,5 @@
+import { html, raw } from "hono/html";
+
 const SHARED_STYLE = `
   :root { color-scheme: light dark; }
   body {
@@ -46,6 +48,32 @@ ${SHARED_STYLE}
 </html>`;
 }
 
+/** Shown to email recipients. The destination is untrusted; `html` escapes it. */
+export function leavingPage(destination: URL) {
+  return html`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Continue to ${destination.host}?</title>
+<style>
+${raw(SHARED_STYLE)}
+  .wrap { max-width: 480px; margin: 15vh auto 0; padding: 32px; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  p { font-size: 14px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <h1>Continue to ${destination.host}?</h1>
+    <p>This link leads to the address below. Only continue if you recognize it.</p>
+    <p><a href="${destination.href}" rel="noreferrer nofollow">${destination.href}</a></p>
+  </main>
+</body>
+</html>`;
+}
+
 export function dashboardPage(): string {
   return `<!doctype html>
 <html>
@@ -88,22 +116,33 @@ ${SHARED_STYLE}
     <tbody id="rows"></tbody>
   </table>
   <div id="empty" style="display:none">No tracked emails yet.</div>
+  <div id="truncated" style="display:none;opacity:0.6;font-size:13px;margin-top:12px"></div>
   <script>
     fetch('/dashboard/api/emails')
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(data => {
         const emails = data.emails || [];
-        const opened = emails.filter(e => e.openCount > 0).length;
-        const clicks = emails.reduce((sum, e) => sum + e.clickCount, 0);
+        // Whole-database totals from the server, not derived from the page of
+        // rows below - those are capped at data.listLimit.
+        const stats = data.stats || { totalEmails: 0, openedEmails: 0, totalClicks: 0 };
 
         document.getElementById('stats').innerHTML = [
-          ['Tracked emails', emails.length],
-          ['Opened', opened],
-          ['Open rate', emails.length ? Math.round((opened / emails.length) * 100) + '%' : '—'],
-          ['Total link clicks', clicks],
+          ['Tracked emails', stats.totalEmails],
+          ['Opened', stats.openedEmails],
+          ['Open rate', stats.totalEmails ? Math.round((stats.openedEmails / stats.totalEmails) * 100) + '%' : '—'],
+          ['Total link clicks', stats.totalClicks],
         ].map(([label, value]) =>
           '<div class="stat"><div class="value">' + value + '</div><div class="label">' + label + '</div></div>'
         ).join('');
+
+        const truncated = document.getElementById('truncated');
+        if (stats.totalEmails > emails.length) {
+          truncated.textContent = 'Showing the ' + emails.length + ' most recent of ' + stats.totalEmails + ' tracked emails.';
+          truncated.style.display = 'block';
+        }
 
         if (emails.length === 0) {
           document.getElementById('empty').style.display = 'block';
@@ -121,12 +160,24 @@ ${SHARED_STYLE}
             '<td>' + escapeHtml(e.subject) + '</td>' +
             '<td>' + escapeHtml(e.sender || '—') + '</td>' +
             '<td>' + recipients + '</td>' +
-            '<td>' + escapeHtml(e.sentAt) + '</td>' +
+            '<td>' + escapeHtml(formatSent(e.sentAt)) + '</td>' +
             '<td>' + status + '</td>' +
             '<td>' + e.clickCount + '</td>' +
           '</tr>';
         }).join('');
+      })
+      .catch(err => {
+        const empty = document.getElementById('empty');
+        empty.textContent = "Couldn't load tracked emails (" + err.message + "). Reload to try again.";
+        empty.style.display = 'block';
       });
+
+    // sentAt is ISO-8601 UTC with an explicit Z, so Date parses it as UTC and
+    // renders in the viewer's own timezone.
+    function formatSent(value) {
+      const date = new Date(value);
+      return isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+    }
 
     function escapeHtml(s) {
       const div = document.createElement('div');

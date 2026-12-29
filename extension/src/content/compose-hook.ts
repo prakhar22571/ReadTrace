@@ -1,5 +1,5 @@
 import { newTrackingId } from "../lib/tracking-id";
-import { getCachedServerBaseUrl } from "./server-config-cache";
+import { getCachedServerBaseUrl, getCachedTrackingDefault } from "./server-config-cache";
 import type { RegisterEmailResponse } from "../lib/messages";
 
 const PROCESSED_ATTR = "data-mt-processed";
@@ -18,24 +18,41 @@ const INJECTED_ATTR = "data-mt-injected";
  * popped out) has no dialog wrapper at all, so anchoring on the dialog role
  * silently skipped every reply sent that way.
  */
+const SCAN_DEBOUNCE_MS = 150;
+
 export function observeComposeWindows(): void {
-  const observer = new MutationObserver(() => {
-    document
-      .querySelectorAll<HTMLElement>(
-        'div[aria-label="Message Body"][contenteditable="true"], div[g_editable="true"][contenteditable="true"]',
-      )
-      .forEach((body) => {
-        if (body.hasAttribute(PROCESSED_ATTR)) return;
+  // Gmail fires mutations on every keystroke, so the scan is debounced rather
+  // than run per mutation. The delay is far shorter than the time it takes
+  // anyone to open a compose window and reach the Send button.
+  let scanTimer: number | undefined;
+  const scheduleScan = (): void => {
+    if (scanTimer !== undefined) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = undefined;
+      scanForComposeWindows();
+    }, SCAN_DEBOUNCE_MS) as unknown as number;
+  };
 
-        const surface = findComposeSurface(body);
-        if (!surface) return;
-
-        body.setAttribute(PROCESSED_ATTR, "true");
-        setupComposeWindow(surface.container, body, surface.sendButton);
-      });
-  });
-
+  const observer = new MutationObserver(scheduleScan);
   observer.observe(document.body, { childList: true, subtree: true });
+
+  scanForComposeWindows();
+}
+
+function scanForComposeWindows(): void {
+  document
+    .querySelectorAll<HTMLElement>(
+      'div[aria-label="Message Body"][contenteditable="true"], div[g_editable="true"][contenteditable="true"]',
+    )
+    .forEach((body) => {
+      if (body.hasAttribute(PROCESSED_ATTR)) return;
+
+      const surface = findComposeSurface(body);
+      if (!surface) return;
+
+      body.setAttribute(PROCESSED_ATTR, "true");
+      setupComposeWindow(surface.container, body, surface.sendButton);
+    });
 }
 
 function findComposeSurface(
@@ -68,9 +85,10 @@ function findSendButton(container: HTMLElement): HTMLElement | null {
 }
 
 function setupComposeWindow(container: HTMLElement, body: HTMLElement, sendButton: HTMLElement): void {
-  container.setAttribute(TRACKING_ON_ATTR, "true");
+  const trackingOn = getCachedTrackingDefault();
+  container.setAttribute(TRACKING_ON_ATTR, String(trackingOn));
 
-  const toggle = createToggleButton(container);
+  const toggle = createToggleButton(container, trackingOn);
   sendButton.parentElement?.insertBefore(toggle, sendButton);
 
   // Capture phase so we mutate the body before Gmail's own listener (attached
@@ -87,16 +105,21 @@ function setupComposeWindow(container: HTMLElement, body: HTMLElement, sendButto
   );
 }
 
-function createToggleButton(container: HTMLElement): HTMLElement {
-  const button = document.createElement("div");
-  button.setAttribute("role", "button");
-  button.title = "Tracking is ON for this email (click to toggle)";
+function createToggleButton(container: HTMLElement, initiallyOn: boolean): HTMLElement {
+  // A real <button> rather than a styled div: it's reachable by Tab, activates
+  // on Enter/Space for free, and exposes its state to screen readers through
+  // aria-pressed. type="button" keeps it from submitting anything if Gmail
+  // happens to wrap the toolbar in a form.
+  const button = document.createElement("button");
+  button.type = "button";
   button.textContent = "\u{1F441}️"; // 👁️
   button.style.cursor = "pointer";
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
   button.style.padding = "0 6px";
-  button.style.opacity = "1";
+  button.style.background = "none";
+  button.style.border = "none";
+  button.style.font = "inherit";
   button.style.userSelect = "none";
   // Gmail's inline-reply toolbar is a tighter flex row than the popup
   // compose one and was wrapping this onto its own line without these -
@@ -105,13 +128,22 @@ function createToggleButton(container: HTMLElement): HTMLElement {
   button.style.flex = "0 0 auto";
   button.style.whiteSpace = "nowrap";
 
+  function paint(isOn: boolean): void {
+    button.setAttribute("aria-pressed", String(isOn));
+    button.style.opacity = isOn ? "1" : "0.35";
+    const state = isOn ? "ON" : "OFF";
+    button.title = `Tracking is ${state} for this email (click to toggle)`;
+    button.setAttribute("aria-label", `Tracking is ${state} for this email. Activate to toggle.`);
+  }
+
+  paint(initiallyOn);
+
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
     const isOn = container.getAttribute(TRACKING_ON_ATTR) === "true";
     container.setAttribute(TRACKING_ON_ATTR, String(!isOn));
-    button.style.opacity = isOn ? "0.35" : "1";
-    button.title = `Tracking is ${isOn ? "OFF" : "ON"} for this email (click to toggle)`;
+    paint(!isOn);
   });
 
   return button;
@@ -120,12 +152,15 @@ function createToggleButton(container: HTMLElement): HTMLElement {
 function handleSend(container: HTMLElement, body: HTMLElement): void {
   if (container.getAttribute(TRACKING_ON_ATTR) !== "true") return;
   if (container.getAttribute(INJECTED_ATTR) === "true") return; // click + keydown can both fire for one send
+  // Gone once the extension is reloaded or updated under an open Gmail tab. The
+  // email can't be registered then, so send it untouched, not with dead links.
+  if (!chrome.runtime?.id) return;
   container.setAttribute(INJECTED_ATTR, "true");
 
   const trackingId = newTrackingId();
   const baseUrl = getCachedServerBaseUrl();
 
-  rewriteLinks(body, trackingId, baseUrl);
+  const links = rewriteLinks(body, trackingId, baseUrl);
   appendPixel(body, trackingId, baseUrl);
 
   const subject = extractSubject(container);
@@ -134,35 +169,64 @@ function handleSend(container: HTMLElement, body: HTMLElement): void {
   const isReply = !container.querySelector('input[name="subjectbox"]');
 
   chrome.runtime.sendMessage(
-    { type: "REGISTER_EMAIL", payload: { trackingId, subject, sender, recipients, isReply } },
+    { type: "REGISTER_EMAIL", payload: { trackingId, subject, sender, recipients, isReply, links } },
     (_response: RegisterEmailResponse) => void chrome.runtime.lastError, // swallow "no receiver" noise
   );
 }
 
-const BARE_URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
+// Leaves out sentence punctuation after the URL and a closing bracket that was
+// opened before it, but keeps balanced ones: .../wiki/Foo_(bar)
+export const BARE_URL_PATTERN = /https?:\/\/(?:\([^\s<>"'()]*\)|[^\s<>"'()])+(?<![.,;:!?])/g;
+
+// Gmail wraps the quoted thread of a reply in these. Everything inside them
+// was written by whoever we're replying to, so it must be left alone:
+// rewriting it re-hosts the other party's links through our tracker, and on a
+// reply to an already-tracked message it nests one tracking URL inside
+// another, compounding on every round trip.
+const QUOTE_SELECTOR = ".gmail_quote, .gmail_quote_container";
 
 function trackingUrl(baseUrl: string, trackingId: string, original: string): string {
   return `${baseUrl}/c/${trackingId}?u=${encodeURIComponent(original)}`;
 }
 
-function rewriteLinks(body: HTMLElement, trackingId: string, baseUrl: string): void {
+function isQuoted(node: Node): boolean {
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  return Boolean(el?.closest(QUOTE_SELECTOR));
+}
+
+/**
+ * Rewrites every eligible link in the composed body and returns the original
+ * destinations. The server stores these as the allow-list for this email's
+ * /c/ links, so a URL that isn't returned here won't redirect later.
+ */
+function rewriteLinks(body: HTMLElement, trackingId: string, baseUrl: string): string[] {
+  const originals: string[] = [];
+
   // Case 1: Gmail already auto-linkified the URL into a real <a href>.
   body.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
     const original = anchor.href;
     if (!original.startsWith("http://") && !original.startsWith("https://")) return;
+    if (isQuoted(anchor)) return;
+    // Already ours - re-wrapping would double-encode it.
+    if (original.startsWith(`${baseUrl}/c/`)) return;
+
     anchor.href = trackingUrl(baseUrl, trackingId, original);
+    originals.push(original);
   });
 
   // Case 2: Gmail only auto-linkifies on triggers like space/newline/blur, so
   // a pasted URL sent immediately can still be plain text at this point.
   // Wrap any remaining bare URLs ourselves so they don't slip out untracked.
-  wrapBareUrls(body, trackingId, baseUrl);
+  originals.push(...wrapBareUrls(body, trackingId, baseUrl));
+
+  return Array.from(new Set(originals));
 }
 
-function wrapBareUrls(root: HTMLElement, trackingId: string, baseUrl: string): void {
+function wrapBareUrls(root: HTMLElement, trackingId: string, baseUrl: string): string[] {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (node.parentElement?.closest("a")) return NodeFilter.FILTER_REJECT;
+      if (isQuoted(node)) return NodeFilter.FILTER_REJECT;
       // Fresh non-global regex per check: BARE_URL_PATTERN is a shared `g`
       // regex reused below in matchAll(), and calling .test() on a shared
       // global regex mutates its lastIndex, which would corrupt later calls.
@@ -175,6 +239,8 @@ function wrapBareUrls(root: HTMLElement, trackingId: string, baseUrl: string): v
   while ((node = walker.nextNode())) {
     textNodes.push(node as Text);
   }
+
+  const originals: string[] = [];
 
   for (const textNode of textNodes) {
     const text = textNode.textContent ?? "";
@@ -190,6 +256,7 @@ function wrapBareUrls(root: HTMLElement, trackingId: string, baseUrl: string): v
       anchor.href = trackingUrl(baseUrl, trackingId, url);
       anchor.textContent = url;
       frag.appendChild(anchor);
+      originals.push(url);
 
       lastIndex = index + url.length;
     }
@@ -197,6 +264,8 @@ function wrapBareUrls(root: HTMLElement, trackingId: string, baseUrl: string): v
 
     textNode.parentNode?.replaceChild(frag, textNode);
   }
+
+  return originals;
 }
 
 function appendPixel(body: HTMLElement, trackingId: string, baseUrl: string): void {

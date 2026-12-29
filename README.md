@@ -94,6 +94,10 @@ the same value into the extension's Settings page in step 3. All three are
 stored as encrypted Cloudflare secrets - never written to a file, never
 committed anywhere.
 
+`DASHBOARD_PASSWORD` has to be at least 12 characters, and the other two at
+least 16. With a shorter one, the dashboard or the API that uses it answers
+HTTP 503 until you set a longer value (`npx wrangler tail` shows which one).
+
 #### Can't complete `wrangler login`?
 
 If `wrangler login`'s browser-based OAuth flow hangs or fails (common in
@@ -153,6 +157,20 @@ that email. Send normally.
   view.
 - The **web dashboard** (below) gives a fuller view from any device, not
   just the browser with the extension installed.
+
+### Upgrading an existing install
+
+1. If your `DASHBOARD_PASSWORD` is under 12 characters, or your `API_KEY` or
+   `SESSION_SECRET` is under 16, set longer ones first (see step 2 above).
+2. In `server/`, run `npm install`, then `npm run db:migrate:remote`, then
+   `npm run deploy`. Migrate first: the new server needs the new tables.
+3. In `extension/`, run `npm install` and `npm run build`, reload the extension
+   in `chrome://extensions`, and reopen your Gmail tabs. Do this on every
+   computer you use. The API key no longer syncs between them, so enter it in
+   Settings wherever it's missing.
+
+Links in emails you sent before upgrading keep working. Ones nobody had clicked
+yet show the recipient the destination and ask before continuing.
 
 ## Backend hosting
 

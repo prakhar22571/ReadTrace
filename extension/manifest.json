@@ -25,5 +25,11 @@
     }
   ],
   "permissions": ["storage", "alarms", "notifications"],
-  "host_permissions": ["https://mail.google.com/*", "https://*.workers.dev/*"]
+  "host_permissions": [
+    "https://mail.google.com/*",
+    "https://*.workers.dev/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": ["https://*/*"]
 }
