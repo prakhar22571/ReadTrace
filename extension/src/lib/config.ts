@@ -46,7 +46,9 @@ export function validateServerBaseUrl(
     return { ok: false, error: "Remove the query string and fragment from the URL." };
   }
 
-  return { ok: true, url: trimmed };
+  // The server only answers at the root, so drop any path, such as a pasted
+  // .../dashboard address.
+  return { ok: true, url: url.origin };
 }
 
 /** The match pattern Chrome needs to allow the service worker to call this origin. */

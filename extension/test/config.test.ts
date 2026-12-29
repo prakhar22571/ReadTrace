@@ -56,6 +56,11 @@ describe("validateServerBaseUrl", () => {
   it("strips trailing slashes and surrounding whitespace", () => {
     assert.equal(accepted("  https://example.workers.dev///  "), "https://example.workers.dev");
   });
+
+  it("drops a pasted path", () => {
+    assert.equal(accepted("https://example.workers.dev/dashboard"), "https://example.workers.dev");
+    assert.equal(accepted("http://127.0.0.1:8787/dashboard/login"), "http://127.0.0.1:8787");
+  });
 });
 
 describe("originPattern", () => {
