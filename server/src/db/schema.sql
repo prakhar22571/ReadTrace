@@ -14,8 +14,8 @@ CREATE TABLE IF NOT EXISTS emails (
 
 -- No index on tracking_id: the UNIQUE constraint above already creates one.
 
--- Every list query orders by sent_at DESC, and the extension polls one of
--- them; without this SQLite sorts the whole table on each call.
+-- The list queries order by id now, so nothing needs this. Kept so fresh and
+-- migrated databases match.
 CREATE INDEX IF NOT EXISTS idx_emails_sent_at ON emails(sent_at DESC);
 
 -- Destinations allowed for /c/:tracking_id. The click endpoint redirects only

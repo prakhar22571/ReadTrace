@@ -26,18 +26,19 @@ const schemaPath = path.join(serverDir, "src", "db", "schema.sql");
 const wranglerBin = path.join(serverDir, "node_modules", "wrangler", "bin", "wrangler.js");
 
 function d1(args) {
-  const out = execFileSync(
+  return execFileSync(
     process.execPath,
     [wranglerBin, "d1", "execute", dbName, target, "--json", ...args],
     { encoding: "utf8", cwd: serverDir },
   );
-  return JSON.parse(out);
 }
 
 function d1Command(sql) {
-  return d1(["--command", sql])[0].results;
+  return JSON.parse(d1(["--command", sql]))[0].results;
 }
 
+// Doesn't parse the output: with --remote, wrangler prints upload progress
+// around the JSON. A failure still throws, through the exit code.
 function d1File(file) {
   d1(["--file", file]);
 }

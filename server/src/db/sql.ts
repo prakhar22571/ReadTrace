@@ -56,6 +56,9 @@ export function trackedEmailStatsQuery(): string {
  * subqueries per row, which re-scanned `opens` and `clicks` once per email on
  * a query the extension polls continuously.
  *
+ * Newest first goes by id, not sent_at: a migrated database holds both timestamp
+ * formats, and as text they sort wrongly against each other within a day.
+ *
  * `limit` is interpolated rather than bound because SQLite won't accept a
  * parameter in LIMIT on a prepared statement here; every caller passes an
  * integer constant from this repo, and it's coerced below regardless.
@@ -66,11 +69,11 @@ export function trackedEmailsQuery(limit: number): string {
     WITH recent AS (
       SELECT id, tracking_id, subject, sender, recipients, is_reply, sent_at
       FROM emails
-      ORDER BY sent_at DESC
+      ORDER BY id DESC
       LIMIT ${safeLimit}
     ),
     open_stats AS (
-      SELECT o.email_id, COUNT(*) AS cnt, MAX(o.opened_at) AS last_at
+      SELECT o.email_id, COUNT(*) AS cnt, MAX(${isoUtc("o.opened_at")}) AS last_at
       FROM opens o JOIN recent e ON e.id = o.email_id
       WHERE ${IS_REAL_OPEN}
       GROUP BY o.email_id
@@ -89,11 +92,11 @@ export function trackedEmailsQuery(limit: number): string {
       e.is_reply AS isReply,
       ${isoUtc("e.sent_at")} AS sentAt,
       COALESCE(o.cnt, 0) AS openCount,
-      ${isoUtc("o.last_at")} AS lastOpenedAt,
+      o.last_at AS lastOpenedAt,
       COALESCE(c.cnt, 0) AS clickCount
     FROM recent e
     LEFT JOIN open_stats o ON o.email_id = e.id
     LEFT JOIN click_stats c ON c.email_id = e.id
-    ORDER BY e.sent_at DESC
+    ORDER BY e.id DESC
   `;
 }

@@ -128,6 +128,24 @@ describe("open counts", () => {
   });
 });
 
+describe("email list", () => {
+  it("puts the newest email and open first when old and new timestamp formats mix", async () => {
+    // A database created before the ISO format was migrated, but keeps writing
+    // the old one, and " " sorts before "T" within the same day.
+    const newest = crypto.randomUUID();
+    await register();
+    await register({ trackingId: newest });
+    db.exec(`UPDATE emails SET sent_at = '2026-01-01T09:00:00Z' WHERE id = 1;
+      UPDATE emails SET sent_at = '2026-01-01 10:00:00' WHERE id = 2;
+      INSERT INTO opens (email_id, opened_at) VALUES (1, '2026-01-01T11:00:00Z'), (1, '2026-01-01 12:00:00')`);
+
+    const res = await request("/api/emails", { headers: { "X-Api-Key": API_KEY } });
+    const { emails } = (await res.json()) as { emails: { trackingId: string; lastOpenedAt: string }[] };
+    assert.deepEqual(emails.map((e) => e.trackingId), [newest, TRACKING_ID]);
+    assert.equal(emails[1].lastOpenedAt, "2026-01-01T12:00:00Z");
+  });
+});
+
 describe("registration", () => {
   it("accepts emails with more links or recipients than it stores", async () => {
     const links = Array.from({ length: 300 }, (_, i) => `https://example.com/${i}`);
